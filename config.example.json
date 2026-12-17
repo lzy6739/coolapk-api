@@ -1,0 +1,7 @@
+{
+  "device_model": null,
+  "host_ip": null,
+  "mitm_venv": "/tmp/mitmproxy-venv",
+  "mitm_port": 8080,
+  "token_file": ".coolapk_token.json"
+}

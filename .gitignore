@@ -1,0 +1,19 @@
+# Auth tokens (NEVER commit)
+.coolapk_token.json
+*.token.json
+
+# Local config (may contain private IP)
+coolapk-api.json
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
