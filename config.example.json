@@ -3,5 +3,10 @@
   "host_ip": null,
   "mitm_venv": "/tmp/mitmproxy-venv",
   "mitm_port": 8080,
-  "token_file": ".coolapk_token.json"
+  "token_file": ".coolapk_token.json",
+  "device_file": ".coolapk_device.json",
+  "session_file": ".coolapk_session.json",
+  "device_code": null,
+  "proxy": null,
+  "min_interval": 0.4
 }

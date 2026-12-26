@@ -4,13 +4,14 @@ build-backend = "setuptools.backends._legacy:_Backend"
 
 [project]
 name = "coolapk-api"
-version = "0.1.0"
-description = "CoolApk API client with token capture from rooted Android via mitmproxy"
+version = "0.2.0"
+description = "Read-only CoolApk API client with offline Token V3 signing and legacy mitmproxy fallback"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "lzy6739" }]
-keywords = ["coolapk", "api", "mitmproxy", "android", "reverse-engineering"]
+keywords = ["coolapk", "api", "token-v3", "android", "mitmproxy"]
+dependencies = ["bcrypt>=4.0"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -21,6 +22,13 @@ classifiers = [
 
 [project.scripts]
 coolapk-api = "coolapk_api:main"
+
+[tool.setuptools]
+py-modules = ["coolapk_api"]
+packages = ["coolapk_lib"]
+
+[tool.setuptools.package-data]
+coolapk_lib = ["auth_blob.b64"]
 
 [project.urls]
 Homepage = "https://github.com/lzy6739/coolapk-api"

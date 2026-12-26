@@ -2,295 +2,121 @@
 
 [中文](#中文说明) | English
 
-Capture CoolApk app's API authentication tokens from a rooted Android phone via mitmproxy, then query the CoolApk API from your desktop — user profiles, feeds, search, and more. Pure Python, zero runtime dependencies.
-
-The key insight: CoolApk has no web login portal, and its Token V3 signature is dynamically generated and hard to reverse. This tool bypasses the problem entirely by intercepting real API requests from the phone and replaying them on desktop.
-
-## Requirements
-
-- **Rooted Android phone** (auto-detected when one device is connected; configure via `COOLAPK_DEVICE_MODEL` if multiple devices are attached)
-- **Magisk module `mitm_certs`** with mitmproxy CA certificate installed as system cert ([setup guide](#magisk-module-setup))
-- **ADB** connected to the phone (USB or WiFi)
-- **Python 3.10+**
-- CoolApk app logged in on the phone (guest tokens work but some endpoints are restricted)
+Read-only CoolApk API client (`v0.2.0`) powered by **offline Token V3 signing** (pure Python + `bcrypt`, direct connection by default). Supports optional browser-based read-only login (`login --browser`) for full article bodies, paginated replies, nested sub-replies, aggregated threads, and on-demand image downloads. The original rooted-phone `mitmproxy` + `iptables` token capture flow is preserved under `capture` as a fallback.
 
 ## Installation
 
-```bash
-# From source
-git clone https://github.com/lzy6739/coolapk-api.git
-cd coolapk-api
-pip install .
+Isolate `bcrypt` inside a project-local `.venv`:
 
-# Or use directly without installing
-python3 coolapk_api.py
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -i https://mirrors.ustc.edu.cn/pypi/simple/ bcrypt
 ```
 
-After `pip install`, the `coolapk-api` command is available globally.
+Always run with `-B` to avoid creating `__pycache__`.
 
 ## Quick Start
 
-### 1. Install mitmproxy
-
 ```bash
-python3 -m venv /tmp/mitmproxy-venv
-/tmp/mitmproxy-venv/bin/pip install mitmproxy
+# Search feeds (fixed /v6/search; direct connection by default; supports --days filter)
+.venv/bin/python -B coolapk_api.py search "一加Ace5" --sort default --days 30 --json --limit 5
+.venv/bin/python -B coolapk_api.py search "伪回锁" --sort hot --days 7 --limit 5
+
+# Topic / device tag stream
+.venv/bin/python -B coolapk_api.py topic "一加Ace5" --sort lastupdate_desc --days 30 --json --limit 5
+
+# Hot replies (available to guests)
+.venv/bin/python -B coolapk_api.py hotreply 75742825 --json
+
+# Optional read-only login session (mode 0600 in .coolapk_session.json; no write APIs exposed)
+# Note: CoolApk disabled native API login (/v6/account/sendVcode, etc.); use the official web login page.
+.venv/bin/python -B coolapk_api.py login --browser               # isolated temp Chrome, auto-captures cookie
+.venv/bin/python -B coolapk_api.py login --cookie-file cookie.txt # or --cookie-stdin
+.venv/bin/python -B coolapk_api.py login-status --json
+.venv/bin/python -B coolapk_api.py logout
+
+# Full article detail, paginated replies & nested sub-replies
+.venv/bin/python -B coolapk_api.py detail 75742825 --json
+.venv/bin/python -B coolapk_api.py replies 75742825 --sort lastupdate_desc --author-only --json
+.venv/bin/python -B coolapk_api.py replies 75742825 --fallback-hot --json
+.venv/bin/python -B coolapk_api.py subreply 75742825 622214435 --json
+
+# Aggregated thread (full article + links/refs/pics + author follow-ups + hot/latest/sub-replies)
+.venv/bin/python -B coolapk_api.py thread 75742825 --format md
+.venv/bin/python -B coolapk_api.py thread 75742825 --json
+
+# On-demand image download (for inspecting version/partition screenshots)
+.venv/bin/python -B coolapk_api.py fetch-pics 75742825 --out /tmp/coolapk_pics --json
+
+# User profile and feeds
+.venv/bin/python -B coolapk_api.py profile 123456 --json
+.venv/bin/python -B coolapk_api.py feed 123456 --days 30 --json --limit 10
+
+# Legacy rooted-phone mitmproxy capture fallback
+.venv/bin/python -B coolapk_api.py capture
+.venv/bin/python -B coolapk_api.py capture-and-query feed 123456
 ```
 
-> `/tmp` is cleared on reboot. For a persistent location, adjust `COOLAPK_MITM_VENV`.
+## Notes
 
-### 2. Capture a token
-
-```bash
-coolapk-api capture
-# or
-python3 coolapk_api.py capture
-```
-
-The script automatically:
-1. Starts mitmdump on port 8080
-2. Sets the phone's proxy to point at your computer
-3. Creates iptables rules to redirect only CoolApk's traffic (UID-based)
-4. Relaunches the CoolApk app to trigger fresh API requests
-5. Captures the complete request headers including `X-App-Token`
-6. Cleans up iptables, proxy settings, and stops mitmdump
-
-The token is saved to `.coolapk_token.json` (valid for ~1 hour).
-
-### 3. Query the API
-
-```bash
-# User profile
-coolapk-api profile 123456
-
-# User's feed list (paginated)
-coolapk-api feed 123456
-coolapk-api feed 123456 2    # page 2
-
-# Search feeds by keyword
-coolapk-api search "酷安"
-coolapk-api search "酷安" 2   # page 2
-
-# Feed detail
-coolapk-api detail 12345678
-
-# Capture then query in one step
-coolapk-api capture-and-query feed 123456
-```
-
-## Command Reference
-
-| Command | Description |
-|---|---|
-| `capture` | Capture a fresh token from the phone |
-| `profile <uid>` | View user profile (name, level, followers, bio) |
-| `feed <uid> [page]` | View user's feed list |
-| `search <keyword> [page]` | Search feeds by keyword |
-| `detail <feed_id>` | View detail of a specific feed |
-| `capture-and-query <action> <arg>` | Capture token then run a query |
+- **Direct connection by default**: environment proxy variables (`http_proxy`, `https_proxy`, `all_proxy`) are ignored unless `--proxy <url>` (or `proxy` in config / `COOLAPK_PROXY`) is explicitly set.
+- **Device code (`X-App-Device`) priority**: `explicit` (`COOLAPK_DEVICE_CODE` / config `device_code`) > `captured_device` (`.coolapk_token.json`) > `uid_derived` > `guest_random` (`.coolapk_device.json`). A real phone `X-App-Device` is strongly recommended for `/v6/feed/detail` and `/v6/feed/replyList` to avoid `err_request_captcha_v2`.
+- **Automatic `api2` fallback**: when `api.coolapk.com` returns a captcha challenge, GET requests automatically retry once on `api2.coolapk.com`.
+- **Structured errors**: `auth_required` (`2`), `captcha` (`3`), `api_error` (`4`), `network_error` (`5`). With `--json`, errors are printed as `{"error": {...}}`.
 
 ## Configuration
 
-Config priority: **environment variables** > **config file** > **defaults**
+Priority: **environment variables (`COOLAPK_<KEY>`)** > `./coolapk-api.json` > `~/.config/coolapk-api/config.json` > defaults.
 
-### Environment Variables
+See [config.example.json](config.example.json) for available keys: `device_model`, `host_ip`, `mitm_venv`, `mitm_port`, `token_file`, `device_file`, `session_file`, `device_code`, `proxy`, `min_interval`.
 
-| Variable | Description | Default |
-|---|---|---|
-| `COOLAPK_DEVICE_MODEL` | ADB device model or serial filter | auto-detect |
-| `COOLAPK_HOST_IP` | Host machine IP (phone must reach this) | auto-detect |
-| `COOLAPK_MITM_VENV` | Path to mitmproxy virtualenv | `/tmp/mitmproxy-venv` |
-| `COOLAPK_MITM_PORT` | mitmdump listen port | `8080` |
-| `COOLAPK_TOKEN_FILE` | Token file path | `.coolapk_token.json` (next to script) |
-
-### Config File
-
-Place a `coolapk-api.json` in the project directory or `~/.config/coolapk-api/config.json`:
-
-```json
-{
-  "device_model": null,
-  "host_ip": null,
-  "mitm_venv": "/tmp/mitmproxy-venv",
-  "mitm_port": 8080,
-  "token_file": ".coolapk_token.json"
-}
-```
-
-See `config.example.json` for a template.
-
-## Python Library
-
-```python
-from coolapk_api import (
-    get_user_profile, get_user_feeds,
-    get_feed_detail, search_feeds,
-    load_token, api_get,
-)
-
-# User profile
-profile = get_user_profile(123456)
-print(profile['username'], profile['level'])
-
-# User's feeds
-feeds = get_user_feeds(123456, page=1)
-for item in feeds:
-    print(item.get('message', '')[:80])
-
-# Feed detail
-detail = get_feed_detail(12345678)
-print(detail.get('title'), detail.get('message'))
-
-# Search
-results = search_feeds("酷安", page=1)
-for item in results:
-    print(item.get('username'), item.get('title'))
-
-# Custom API call
-headers = load_token()
-data = api_get("/v6/user/profile?uid=123456", headers)
-```
-
-## Known API Endpoints
-
-| Endpoint | Description |
-|---|---|
-| `/v6/user/profile?uid=<uid>` | User profile |
-| `/v6/user/feedList?uid=<uid>&page=<n>` | User feed list |
-| `/v6/feed/detail?id=<feed_id>` | Feed detail |
-| `/v6/feed/search?keyword=<kw>&page=<n>` | Search feeds |
-
-All endpoints require the full set of `X-App-*` request headers (captured automatically).
-
-## Example Request Headers
+## Architecture
 
 ```
-X-App-Id: com.coolapk.market
-X-App-Version: 16.4.0
-X-App-Code: 2607021
-X-App-Mode: community
-X-App-Channel: xiaomi
-X-Api-Version: 16
-X-App-Supported: 2607021
-X-Sdk-Int: 31
-X-Sdk-Locale: zh-CN
-X-Dark-Mode: 0
-X-Requested-With: XMLHttpRequest
+coolapk_api.py              # CLI entry point & backwards-compatible Python exports
+coolapk_lib/
+├── auth.py                 # Offline Token V3 signing & persistent device code helpers
+├── auth_blob.b64           # Token V3 lookup table
+├── browser_login.py        # Zero-dependency temp Chrome + CDP login cookie capture
+├── client.py               # Read-only HTTP client (direct, throttle, api2 fallback, thread, fetch-pics)
+├── config.py               # Config loader
+├── formatters.py           # message_raw_output parser, --days filter, links/refs/pics extraction, renderers
+├── legacy_capture.py       # Preserved mitmproxy + iptables fallback capture
+└── session.py              # Mode-0600 session cookie persistence
+tests/
+├── test_stage2.py          # Session, article parser, browser login, device code priority
+└── test_stage3.py          # --days filter, image ext guard, download_feed_pics
 ```
 
-These may change after CoolApk updates. Just re-run `capture` to get fresh values.
+## Legacy Capture Setup (`mitm_certs`)
 
----
-
-## Developer Docs
-
-### Architecture
-
-```
-coolapk_api.py
-├── _load_config()       # Configuration: env > file > defaults
-├── capture_token()      # Token capture: mitmdump + iptables + ADB
-├── api_get()            # HTTP GET with auth headers
-├── get_user_profile()   # High-level API
-├── get_user_feeds()
-├── get_feed_detail()
-├── search_feeds()
-└── main()               # CLI entry point
-```
-
-### Token V3 Signature Analysis
-
-Reverse-engineered from [coolapk-desktop](https://github.com/daimiaopeng/coolapk-desktop):
-
-1. Select 128-byte fragment from `auth_blob` (hardcoded lookup table) by timestamp
-2. Combine: `APP_ID & fragment & device_md5 & timestamp & APP_CODE`
-3. MD5 of base64(plain) → password
-4. Generate bcrypt salt (cost=4), compute bcrypt hash
-5. Base64-encode result, prepend `v3`
-
-**Unresolved issue:** Python `bcrypt` (4.x/5.x) and Rust `bcrypt` crate handle trailing salt bits differently. Offline-generated tokens return "request verification error" instead of 403, but don't authenticate successfully.
-
-**Current workaround:** Capture live tokens from the phone. Valid for ~1 hour.
-
-### Capture Flow
-
-```
-┌──────────┐    HTTPS     ┌──────────────┐
-│  CoolApk │─────────────>│ api.coolapk  │
-│  (app)   │              │     .com     │
-└────┬─────┘              └──────────────┘
-     │                         ▲
-     │ iptables DNAT           │
-     │ (uid-based)             │ mitmdump
-     ▼                         │ TLS intercept
-┌──────────┐    HTTP(S)  ┌─────┴──────┐
-│  host    │────────────>│ mitmdump   │
-│  IP:port │             │ :8080      │
-└──────────┘             └────────────┘
-```
-
-1. **iptables transparent proxy**: match CoolApk's UID, DNAT ports 443/80 to mitmdump
-2. **CA certificate**: mitmproxy CA installed as system cert via Magisk module
-3. **Traffic capture**: mitmdump addon filters `api.coolapk.com` requests, extracts full headers
-
-### Magisk Module Setup
-
-One-time setup to install mitmproxy's CA certificate as a system-trusted cert:
-
-```
-/data/adb/modules/mitm_certs/
-├── module.prop
-└── system/etc/security/cacerts/
-    └── <cert_hash>.0    ← mitmproxy CA cert
-```
-
-```bash
-# Generate cert filename from subject hash
-CERT_HASH=$(openssl x509 -subject_hash_old -noout -in ~/.mitmproxy/mitmproxy-ca-cert.pem)
-
-# Push cert to phone
-adb shell su -c 'mkdir -p /data/adb/modules/mitm_certs/system/etc/security/cacerts'
-adb push ~/.mitmproxy/mitmproxy-ca-cert.pem "/data/local/tmp/${CERT_HASH}.0"
-adb shell su -c "cp /data/local/tmp/${CERT_HASH}.0 /data/adb/modules/mitm_certs/system/etc/security/cacerts/"
-adb shell su -c "chmod 644 /data/adb/modules/mitm_certs/system/etc/security/cacerts/${CERT_HASH}.0"
-
-# Write module.prop
-adb shell su -c 'printf "id=mitm_certs\nname=MITM CA Certs\nversion=1.0\nversionCode=1\nauthor=coolapk-api\ndescription=Install mitmproxy CA cert as system cert" > /data/adb/modules/mitm_certs/module.prop'
-
-# Reboot to activate
-adb reboot
-```
+The original rooted-phone capture flow (`coolapk_api.py capture`) requires:
+1. `mitmproxy` installed in `/tmp/mitmproxy-venv` (or `COOLAPK_MITM_VENV`).
+2. A Magisk/KernelSU module (`mitm_certs`) placing the mitmproxy CA cert (`<subject_hash_old>.0`) under `system/etc/security/cacerts/` (reboot required).
+3. ADB connected to the rooted Android phone (single device auto-detected, or set `COOLAPK_DEVICE_MODEL`).
 
 ---
 
 ## 中文说明
 
-通过 root 手机抓包获取酷安 app 的 API 签名 token，然后在电脑上直接调用酷安 API。纯 Python 标准库，零运行时依赖。
+面向 AI 自主刷机调研的酷安只读 API 客户端（`v0.2.0`），全部三个阶段已收官：
+- **阶段 1（核心修复与离线化）**：纯 Python 离线 Token V3 + 默认强制直连（忽略环境变量代理）+ `api2.coolapk.com` 验证码回退 + 修复 `/v6/search` + 新增 `topic`、`hotreply` 和 `--json` 无截断输出。
+- **阶段 2（只读登录态与整帖聚合）**：零依赖 `login --browser`（独立临时 Chrome 打开官方登录页扫码/短信登录并自动关闭，Cookie 以 `0600` 权限存 `.coolapk_session.json`，不暴露发帖/评论/点赞等写接口）；自动优先复用 `.coolapk_token.json` 的真机 `X-App-Device`；新增 `detail`（优先解析 `message_raw_output` 图文全文）、`replies`、`subreply`（对齐 `feedType=feed_reply`）、`thread` 整帖聚合。
+- **阶段 3（按需拉图、时间过滤与规范收口）**：新增 `fetch-pics` 原图按需下载、`search`/`topic`/`feed` 的 `--days` 时间过滤，以及下方 AI Agent 使用指南。
 
-### 快速开始
+### AI Agent 刷机调研使用指南
 
-```bash
-# 安装 mitmproxy
-python3 -m venv /tmp/mitmproxy-venv
-/tmp/mitmproxy-venv/bin/pip install mitmproxy
+1. **运行与边界约定**
+   - 始终使用项目内 `.venv/bin/python -B coolapk_api.py ...` 执行，不向系统安装依赖、不产生 `__pycache__`。
+   - 默认强制直连国内酷安接口，无需清除或切换环境变量代理；仅在需要时显式传 `--proxy`。
+   - 全程只读，绝不暴露或调用发帖、评论、点赞等写接口；绝不打印 `.coolapk_session.json` 里的 `SESSID` / `token`。
 
-# 抓取 token
-python3 coolapk_api.py capture
+2. **推荐两步调研工作流**
+   - **宽筛候选帖**：先用 `search "<机型/关键词>" --days 30 --json` 和 `topic "<机型名>" --days 30 --json`（必要时 `--sort dateline` / `--sort hot`）收集近期相关帖子 ID、作者机型（`device`）、发布时间和摘要。
+   - **深读整帖**：对高价值 3～5 篇帖子执行 `thread <feed_id> --format md`（或 `--json`），一次拿齐完整正文（含图文 `message_raw_output`）、外链、站内引用帖 ID（`referenced_feed_ids`）、楼主追评、热评、最新评论与楼中楼纠错；再顺着 `referenced_feed_ids` 追前情帖。
+   - **按需核图**：当关键版本号、熔断分界截图、分区表或模块勾选列表位于配图中时，调用 `fetch-pics <feed_id> --out /tmp/coolapk_pics_<id> --json` 下载原图，读取核验完毕后立即删除临时目录。
 
-# 查询
-python3 coolapk_api.py profile 123456
-python3 coolapk_api.py feed 123456
-python3 coolapk_api.py search "酷安"
-python3 coolapk_api.py detail 12345678
-```
-
-### 前置条件
-
-- 已 root 的安卓手机（单设备自动识别，多设备可通过 `COOLAPK_DEVICE_MODEL` 指定）
-- Magisk 模块 `mitm_certs` 已安装 mitmproxy CA 证书（一次性操作，见上方 [Magisk Module Setup](#magisk-module-setup)）
-- ADB 已连接手机
-- Python 3.10+
-
-### 配置
-
-支持环境变量和配置文件两种方式，环境变量优先级更高。详见上方 [Configuration](#configuration) 章节。
+3. **刷机结论核验纪律**
+   - **多帖交叉 + 必看评论区**：很多关键限制（如机型不兼容、伪回锁后重启丢数据、作者亲口回复「不支持」）只在楼主追评或热评楼中楼中出现，不能仅凭搜索摘要下结论。
+   - **高风险步骤必附来源与边界**：涉及 BL 解锁/回锁、物理防回滚熔断（ARB）、分区刷写、9008 救砖等内容，输出给用户时必须附上对应的酷安帖子 ID、发布日期、适用机型/系统版本号及已知翻车反馈。
+   - **遇到认证或风控直接汇报**：先看 `login-status --json` 的 `valid` 与 `device_source`（真机 `captured_device` 最稳）。若仍返回 `auth_required`（退出码 `2`）或 `captcha`（退出码 `3`），直接向用户汇报并降级到 `search` / `topic` / `hotreply`，不尝试绕过验证码。

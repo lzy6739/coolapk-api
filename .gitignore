@@ -1,6 +1,9 @@
-# Auth tokens (NEVER commit)
+# Auth tokens & local sessions (NEVER commit)
 .coolapk_token.json
+.coolapk_device.json
+.coolapk_session.json
 *.token.json
+*.session.json
 
 # Local config (may contain private IP)
 coolapk-api.json
